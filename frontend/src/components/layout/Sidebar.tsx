@@ -28,6 +28,7 @@ interface NavItem {
     icon: React.ReactNode;
     roles?: string[];
     badge?: number;
+    disabled?: boolean;
 }
 
 interface SidebarProps {
@@ -87,7 +88,8 @@ export function Sidebar({ isOpen = false, onClose }: SidebarProps) {
             label: t('nav.assessments'),
             href: '/assessments',
             icon: <FileCheck className="w-5 h-5" />,
-            roles: ['TEACHER', 'ADMIN']
+            // Privremeno zatvoreno za ucenike dok se priprema posttest
+            disabled: user?.role === 'STUDENT'
         },
         {
             label: t('nav.exams'),
@@ -173,7 +175,16 @@ export function Sidebar({ isOpen = false, onClose }: SidebarProps) {
                     </div>
 
                     <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-                        {filteredItems.map((item) => (
+                        {filteredItems.map((item) => item.disabled ? (
+                            <span
+                                key={item.href}
+                                aria-disabled="true"
+                                className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium text-zinc-400 dark:text-zinc-600 cursor-not-allowed select-none"
+                            >
+                                {item.icon}
+                                <span className="flex-1">{item.label}</span>
+                            </span>
+                        ) : (
                             <NavLink
                                 key={item.href}
                                 to={item.href}
