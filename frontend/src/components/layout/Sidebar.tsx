@@ -86,7 +86,8 @@ export function Sidebar({ isOpen = false, onClose }: SidebarProps) {
         {
             label: t('nav.assessments'),
             href: '/assessments',
-            icon: <FileCheck className="w-5 h-5" />
+            icon: <FileCheck className="w-5 h-5" />,
+            roles: ['TEACHER', 'ADMIN']
         },
         {
             label: t('nav.exams'),
