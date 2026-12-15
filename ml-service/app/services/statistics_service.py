@@ -7,6 +7,7 @@ Provodi statističku analizu istraživačkih podataka:
 - Veličine učinka (Cohen's d, Hedges' g s 95% CI)
 - Prilagođene aritmetičke sredine (adjusted means)
 - Provjera pretpostavki (homogenost nagiba, Levene, Shapiro-Wilk)
+- Provjera robusnosti (Mann-Whitney na posttestu, usporedba napretka)
 """
 
 import logging
@@ -68,6 +69,7 @@ class StatisticsService:
             "adjusted_means": None,
             "effect_size": None,
             "assumptions": None,
+            "robustness": None,
             "warning": None,
         }
 
@@ -114,6 +116,9 @@ class StatisticsService:
             existing = result.get("warning")
             msg = f"Veličine učinka nisu izračunate: {e}"
             result["warning"] = f"{existing} {msg}".strip() if existing else msg
+
+        # --- Provjera robusnosti (ne ovisi o pretpostavkama ANCOVE) ---
+        result["robustness"] = self._check_robustness(df)
 
         return result
 
@@ -336,6 +341,79 @@ class StatisticsService:
                 }
         except Exception as e:
             logger.warning(f"Shapiro-Wilk test failed: {e}")
+
+        return out
+
+    # ------------------------------------------------------------------
+    # Provjera robusnosti
+    # ------------------------------------------------------------------
+
+    def _check_robustness(self, df: pd.DataFrame) -> Optional[Dict[str, Any]]:
+        """
+        Dvije dodatne analize koje ne pretpostavljaju ono sto ANCOVA pretpostavlja:
+        1. Mann-Whitneyjev U test na posttestu (bez pretpostavke normalnosti)
+        2. Usporedba napretka (posttest - pretest) Welchovim t-testom
+
+        Ako obje pokazuju isti smjer kao ANCOVA, rezultat je stabilan.
+        Pozitivan ucinak = eksperimentalna skupina postize vise.
+        """
+        exp = df[df["group"] == EXPERIMENTAL_LABEL]
+        con = df[df["group"] == CONTROL_LABEL]
+        if len(exp) < 2 or len(con) < 2:
+            return None
+
+        out: Dict[str, Any] = {"mann_whitney": None, "gain": None}
+
+        # 1. Mann-Whitney na posttestu
+        try:
+            n1, n2 = len(exp), len(con)
+            u, p_u = stats.mannwhitneyu(
+                exp["posttest"], con["posttest"], alternative="two-sided"
+            )
+            # Rang-biserijalna korelacija: od -1 do 1, pozitivno u korist eksperimentalne
+            r_rb = 2.0 * float(u) / (n1 * n2) - 1.0
+            out["mann_whitney"] = {
+                "u": self._safe_float(u),
+                "p": self._safe_float(p_u),
+                "rank_biserial": self._safe_float(r_rb),
+                "median_control": self._safe_float(con["posttest"].median()),
+                "median_experimental": self._safe_float(exp["posttest"].median()),
+                "significant": bool(p_u < 0.05),
+            }
+        except Exception as e:
+            logger.warning(f"Mann-Whitney test failed: {e}")
+
+        # 2. Napredak (posttest - pretest), Welchov t-test
+        try:
+            g_exp = exp["posttest"] - exp["pretest"]
+            g_con = con["posttest"] - con["pretest"]
+            n1, n2 = len(g_exp), len(g_con)
+            t, p_t = stats.ttest_ind(g_exp, g_con, equal_var=False)
+
+            v1 = float(g_exp.var(ddof=1)) / n1
+            v2 = float(g_con.var(ddof=1)) / n2
+            denom = (v1 ** 2) / (n1 - 1) + (v2 ** 2) / (n2 - 1)
+            dof = (v1 + v2) ** 2 / denom if denom > 0 else None
+
+            pooled_var = ((n1 - 1) * g_exp.var(ddof=1) + (n2 - 1) * g_con.var(ddof=1)) / (n1 + n2 - 2)
+            g = None
+            if pooled_var > 0:
+                d = (float(g_exp.mean()) - float(g_con.mean())) / math.sqrt(pooled_var)
+                g = d * (1.0 - 3.0 / (4.0 * (n1 + n2) - 9.0))
+
+            out["gain"] = {
+                "control_mean": round(float(g_con.mean()), 2),
+                "control_sd": round(float(g_con.std(ddof=1)), 2),
+                "experimental_mean": round(float(g_exp.mean()), 2),
+                "experimental_sd": round(float(g_exp.std(ddof=1)), 2),
+                "t": self._safe_float(t),
+                "df": self._safe_float(dof),
+                "p": self._safe_float(p_t),
+                "hedges_g": self._safe_float(g),
+                "significant": bool(self._safe_float(p_t) is not None and p_t < 0.05),
+            }
+        except Exception as e:
+            logger.warning(f"Gain comparison failed: {e}")
 
         return out
 

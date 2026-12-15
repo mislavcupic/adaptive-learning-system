@@ -145,6 +145,34 @@ class Assumptions(BaseModel):
     shapiro: Optional[AssumptionTest] = None
 
 
+class MannWhitneyResult(BaseModel):
+    """Mann-Whitneyjev U test na posttestu."""
+    u: Optional[float] = None
+    p: Optional[float] = None
+    rank_biserial: Optional[float] = None
+    median_control: Optional[float] = None
+    median_experimental: Optional[float] = None
+    significant: bool = False
+
+
+class GainComparison(BaseModel):
+    """Usporedba napretka (posttest - pretest) Welchovim t-testom."""
+    control_mean: float
+    control_sd: float
+    experimental_mean: float
+    experimental_sd: float
+    t: Optional[float] = None
+    df: Optional[float] = None
+    p: Optional[float] = None
+    hedges_g: Optional[float] = None
+    significant: bool = False
+
+
+class Robustness(BaseModel):
+    mann_whitney: Optional[MannWhitneyResult] = None
+    gain: Optional[GainComparison] = None
+
+
 class AncovaResponse(BaseModel):
     n_total: int
     groups: List[str]
@@ -153,4 +181,5 @@ class AncovaResponse(BaseModel):
     adjusted_means: Optional[List[AdjustedMean]] = None
     effect_size: Optional[EffectSize] = None
     assumptions: Optional[Assumptions] = None
+    robustness: Optional[Robustness] = None
     warning: Optional[str] = None

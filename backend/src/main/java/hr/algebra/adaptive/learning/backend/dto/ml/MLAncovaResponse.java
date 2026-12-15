@@ -31,6 +31,8 @@ public class MLAncovaResponse {
 
     private Assumptions assumptions;
 
+    private Robustness robustness;
+
     private String warning;
 
     @Getter
@@ -163,5 +165,58 @@ public class MLAncovaResponse {
         private Double p;
         private Boolean satisfied;
         private String note;
+    }
+
+    @Getter
+    @Setter
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class Robustness {
+        @JsonProperty("mann_whitney")
+        private MannWhitney mannWhitney;
+        private Gain gain;
+    }
+
+    @Getter
+    @Setter
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class MannWhitney {
+        private Double u;
+        private Double p;
+        @JsonProperty("rank_biserial")
+        private Double rankBiserial;
+        @JsonProperty("median_control")
+        private Double medianControl;
+        @JsonProperty("median_experimental")
+        private Double medianExperimental;
+        private Boolean significant;
+    }
+
+    @Getter
+    @Setter
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class Gain {
+        @JsonProperty("control_mean")
+        private Double controlMean;
+        @JsonProperty("control_sd")
+        private Double controlSd;
+        @JsonProperty("experimental_mean")
+        private Double experimentalMean;
+        @JsonProperty("experimental_sd")
+        private Double experimentalSd;
+        private Double t;
+        private Double df;
+        private Double p;
+        @JsonProperty("hedges_g")
+        private Double hedgesG;
+        private Boolean significant;
     }
 }

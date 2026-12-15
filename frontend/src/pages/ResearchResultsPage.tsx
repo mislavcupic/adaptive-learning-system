@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     Download, Users, TrendingUp, BarChart3, CheckCircle2, AlertCircle,
-    Ruler, Scale, ShieldCheck, XCircle
+    Ruler, Scale, ShieldCheck, XCircle, Repeat
 } from 'lucide-react';
 import {
     BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer
@@ -19,6 +19,33 @@ import {
     ErrorState
 } from '../components/ui';
 import type { ResearchResult, AncovaResponse, AssumptionTest } from '../types';
+
+// Provjera robusnosti: dvije analize uz ANCOVA-u koje ne ovise o njezinim pretpostavkama.
+interface MannWhitneyResult {
+    u: number | null;
+    p: number | null;
+    rank_biserial: number | null;
+    median_control: number | null;
+    median_experimental: number | null;
+    significant: boolean;
+}
+
+interface GainComparison {
+    control_mean: number;
+    control_sd: number;
+    experimental_mean: number;
+    experimental_sd: number;
+    t: number | null;
+    df: number | null;
+    p: number | null;
+    hedges_g: number | null;
+    significant: boolean;
+}
+
+interface Robustness {
+    mann_whitney: MannWhitneyResult | null;
+    gain: GainComparison | null;
+}
 
 const MAGNITUDE_LABEL: Record<string, string> = {
     negligible: 'zanemariv',
@@ -169,6 +196,9 @@ export function ResearchResultsPage() {
     const effect = ancova?.effect_size ?? null;
     const adjusted = ancova?.adjusted_means ?? null;
     const assumptions = ancova?.assumptions ?? null;
+    const robustness = (ancova as (AncovaResponse & { robustness?: Robustness | null }) | null)?.robustness ?? null;
+    const mw = robustness?.mann_whitney ?? null;
+    const gain = robustness?.gain ?? null;
 
     const assumptionRows: Array<{ key: string; label: string; test: AssumptionTest | null; hint: string }> =
         assumptions
@@ -555,6 +585,66 @@ export function ResearchResultsPage() {
                                 </div>
                             </div>
                         ))}
+                    </CardContent>
+                </Card>
+            )}
+
+            {/* Provjera robusnosti */}
+            {(mw || gain) && (
+                <Card>
+                    <CardHeader>
+                        <CardTitle className="flex items-center gap-2">
+                            <Repeat className="w-5 h-5 text-teal-500" />
+                            Provjera robusnosti
+                        </CardTitle>
+                    </CardHeader>
+                    <CardContent className="space-y-3">
+                        <p className="text-sm text-zinc-600 dark:text-zinc-400">
+                            Dvije dodatne analize koje ne ovise o pretpostavkama ANCOVE. Ako pokazuju isti smjer
+                            kao ANCOVA, rezultat je stabilan.
+                        </p>
+
+                        {mw && (
+                            <div className="flex items-start justify-between gap-4 p-3 rounded-lg bg-zinc-50 dark:bg-zinc-800/50">
+                                <div className="min-w-0">
+                                    <p className="font-medium text-zinc-900 dark:text-white">
+                                        Mann-Whitneyjev U test (posttest)
+                                    </p>
+                                    <p className="text-xs text-zinc-500 mt-0.5">
+                                        Uspoređuje rangove posttesta, bez pretpostavke normalne razdiobe.
+                                        Medijan: kontrolna {fmtNum(mw.median_control, 1)}%, eksperimentalna {fmtNum(mw.median_experimental, 1)}%.
+                                    </p>
+                                </div>
+                                <div className="text-right shrink-0">
+                                    <p className="text-sm font-medium text-zinc-900 dark:text-white">
+                                        p = {fmtP(mw.p)}
+                                    </p>
+                                    <p className="text-xs text-zinc-500">U = {fmtNum(mw.u, 1)}</p>
+                                    <p className="text-xs text-zinc-500">r = {fmtNum(mw.rank_biserial, 3)}</p>
+                                </div>
+                            </div>
+                        )}
+
+                        {gain && (
+                            <div className="flex items-start justify-between gap-4 p-3 rounded-lg bg-zinc-50 dark:bg-zinc-800/50">
+                                <div className="min-w-0">
+                                    <p className="font-medium text-zinc-900 dark:text-white">
+                                        Napredak (posttest − pretest), Welchov t-test
+                                    </p>
+                                    <p className="text-xs text-zinc-500 mt-0.5">
+                                        Prosječan napredak: kontrolna {fmtNum(gain.control_mean, 1)} (SD {fmtNum(gain.control_sd, 1)}),
+                                        eksperimentalna {fmtNum(gain.experimental_mean, 1)} (SD {fmtNum(gain.experimental_sd, 1)}) postotnih bodova.
+                                    </p>
+                                </div>
+                                <div className="text-right shrink-0">
+                                    <p className="text-sm font-medium text-zinc-900 dark:text-white">
+                                        p = {fmtP(gain.p)}
+                                    </p>
+                                    <p className="text-xs text-zinc-500">t({fmtNum(gain.df, 1)}) = {fmtNum(gain.t)}</p>
+                                    <p className="text-xs text-zinc-500">g = {fmtNum(gain.hedges_g, 3)}</p>
+                                </div>
+                            </div>
+                        )}
                     </CardContent>
                 </Card>
             )}
