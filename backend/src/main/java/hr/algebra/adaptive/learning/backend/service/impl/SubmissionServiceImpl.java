@@ -29,11 +29,15 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -47,10 +51,25 @@ public class SubmissionServiceImpl implements SubmissionService {
 
     private static final int DEFAULT_TIMEOUT_SECONDS = 10;
 
-    // Toleriram visak kljuceva u JSON-u - nastavnik uz input i output
-    // zna upisati i opis test casea.
     private static final ObjectMapper TEST_CASE_MAPPER = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+
+    private static final String LINK_ANALYTIC_NOTE_SQL = """
+            UPDATE analytic_notes
+            SET submission_id = s.id
+            FROM submissions s
+            JOIN tasks t ON t.id = s.task_id
+            WHERE s.id = ?
+              AND analytic_notes.id = (
+                  SELECT n.id FROM analytic_notes n
+                  WHERE n.student_id = s.student_id
+                    AND n.submission_id IS NULL
+                    AND n.created_at BETWEEN s.created_at - INTERVAL '10 minutes'
+                                         AND s.created_at + INTERVAL '5 seconds'
+                    AND left(n.insight, length(t.title) + 2) = '[' || t.title || ']'
+                  ORDER BY n.created_at DESC
+                  LIMIT 1)
+            """;
 
     private final SubmissionRepository submissionRepository;
     private final TaskRepository taskRepository;
@@ -59,6 +78,8 @@ public class SubmissionServiceImpl implements SubmissionService {
     private final MLServiceClient mlServiceClient;
     private final AssessmentService assessmentService;
     private final SubmissionPostProcessor postProcessor;
+    private final JdbcTemplate jdbcTemplate;
+    private final PlatformTransactionManager transactionManager;
 
     @Override
     @Transactional
@@ -77,7 +98,6 @@ public class SubmissionServiceImpl implements SubmissionService {
             throw new PretestRequiredException(courseId);
         }
 
-        // 1. Kreiraj submission
         Submission submission = Submission.builder()
                 .student(student)
                 .task(task)
@@ -88,13 +108,11 @@ public class SubmissionServiceImpl implements SubmissionService {
         Submission saved = submissionRepository.save(submission);
         log.info("Submission created with ID: {}", saved.getId());
 
-        // 2. Zadaci koji nisu programski ne idu u compiler
         TaskType taskType = task.getTaskType() != null ? task.getTaskType() : TaskType.CODE;
         if (taskType != TaskType.CODE) {
             return handleNonCodeSubmission(saved, task, request.getCode());
         }
 
-        // 3. Izvršavanje koda
         saved.setStatus(SubmissionStatus.COMPILING);
         submissionRepository.save(saved);
 
@@ -112,10 +130,6 @@ public class SubmissionServiceImpl implements SubmissionService {
             saved.setStatus(SubmissionStatus.COMPILE_ERROR);
             saved.setExecutionOutput(execResult.getError());
 
-            // I kod greske kompilacije trazi se povratna informacija: eksperimentalna
-            // skupina dobiva objasnjenje poruke kompajlera i biljesku za RAG, a
-            // kontrolna od ML servisa dobiva prazan tekst, kao i inace.
-            // Ako executor nije odgovorio, nema poruke kompajlera pa se ML ne zove.
             String compilerOutput = execResult.getCompilerOutput();
             if (compilerOutput != null && !compilerOutput.isBlank()) {
                 MLFeedbackResponse mlResponse = callMLService(saved, execResult);
@@ -134,7 +148,6 @@ public class SubmissionServiceImpl implements SubmissionService {
         saved.setStatus(SubmissionStatus.COMPLETED);
         saved.setExecutionOutput(execResult.getExecutionOutput());
 
-        // 5. Pozovi ML servis za AI feedback
         MLFeedbackResponse mlResponse = callMLService(saved, execResult);
         if (mlResponse != null) {
             saved.setAiFeedback(mlResponse.getAiFeedback());
@@ -147,12 +160,6 @@ public class SubmissionServiceImpl implements SubmissionService {
         return SubmissionResponse.fromEntity(result);
     }
 
-    /**
-     * Obrada odgovora na TEXT, MULTIPLE_CHOICE i CHECKLIST zadatke.
-     *
-     * Multiple choice ima jedan točan odgovor pa se ocjenjuje odmah,
-     * ostalo ide profesoru na ručni pregled.
-     */
     private SubmissionResponse handleNonCodeSubmission(Submission saved, Task task, String answer) {
         saved.setStatus(SubmissionStatus.COMPLETED);
         saved.setCompilerOutput(null);
@@ -185,13 +192,6 @@ public class SubmissionServiceImpl implements SubmissionService {
         return SubmissionResponse.fromEntity(result);
     }
 
-    /**
-     * BKT update ide tek nakon commita.
-     *
-     * ML servis ima vlastitu konekciju na bazu i ne vidi submission dok
-     * transakcija nije potvrđena - zato prije ovoga nije mogao spremiti
-     * ni RAG bilješku ni mastery zapis (foreign key na submissions).
-     */
     @Override
     @Async
     @Transactional
@@ -253,6 +253,7 @@ public class SubmissionServiceImpl implements SubmissionService {
 
     private void scheduleAfterCommit(UUID submissionId) {
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            linkAnalyticNote(submissionId);
             postProcessor.process(submissionId);
             return;
         }
@@ -261,9 +262,24 @@ public class SubmissionServiceImpl implements SubmissionService {
                 new TransactionSynchronization() {
                     @Override
                     public void afterCommit() {
+                        linkAnalyticNote(submissionId);
                         postProcessor.process(submissionId);
                     }
                 });
+    }
+
+    private void linkAnalyticNote(UUID submissionId) {
+        try {
+            TransactionTemplate newTransaction = new TransactionTemplate(transactionManager);
+            newTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            Integer linked = newTransaction.execute(status ->
+                    jdbcTemplate.update(LINK_ANALYTIC_NOTE_SQL, submissionId));
+            if (linked != null && linked > 0) {
+                log.info("Analiticka biljeska povezana s predajom {}", submissionId);
+            }
+        } catch (Exception e) {
+            log.error("Povezivanje analiticke biljeske s predajom {} nije uspjelo: {}", submissionId, e.getMessage());
+        }
     }
 
     private CodeExecutionResponse executeCode(String code, Task task) {
@@ -282,13 +298,6 @@ public class SubmissionServiceImpl implements SubmissionService {
         return (limit != null && limit > 0) ? limit : DEFAULT_TIMEOUT_SECONDS;
     }
 
-    /**
-     * Test caseovi se na zadatku cuvaju kao JSON tekst, ne kao zaseban entitet.
-     *
-     * Kod neispravnog zapisa vracam praznu listu umjesto iznimke - predaja
-     * tada prolazi bez provjere tocnosti, sto mi je bolje nego da student
-     * ostane bez ikakvog odgovora. Razlog zapisujem u log.
-     */
     private List<CodeExecutionRequest.TestCase> buildTestCases(Task task) {
         String raw = task.getTestCases();
 
@@ -301,7 +310,6 @@ public class SubmissionServiceImpl implements SubmissionService {
         try {
             JsonNode root = TEST_CASE_MAPPER.readTree(raw);
 
-            // Starije zapise iz sucelja znam naci dvostruko enkodirane.
             if (root.isTextual()) {
                 root = TEST_CASE_MAPPER.readTree(root.asText());
             }
@@ -331,13 +339,6 @@ public class SubmissionServiceImpl implements SubmissionService {
         }
     }
 
-    /**
-     * Sucelje test case sprema kao obican tekst - samo ocekivani izlaz, bez
-     * ulaza, jer takvi zadaci nista ne citaju. Objektni oblik s ulazom citam
-     * jednako, da forma kasnije moze prijeci na parove bez diranja backenda.
-     *
-     * Vracam null za zapis iz kojeg ne mogu procitati ocekivani izlaz.
-     */
     private CodeExecutionRequest.TestCase toTestCase(JsonNode node, UUID taskId) {
         if (node.isTextual()) {
             return CodeExecutionRequest.TestCase.builder()
@@ -361,7 +362,6 @@ public class SubmissionServiceImpl implements SubmissionService {
                 .build();
     }
 
-    // Nazive kljuceva sam mijenjao kroz razvoj, pa gledam sve varijante.
     private static String firstText(JsonNode node, String... keys) {
         for (String key : keys) {
             JsonNode value = node.get(key);
